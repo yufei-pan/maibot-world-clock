@@ -100,7 +100,7 @@ def resolve_primary_timezone(
     # TZ 可以带前缀冒号（:Asia/Tokyo），也可以是文件路径（:/etc/localtime）；没有设置时系统读 /etc/localtime
     name = str(env.get("TZ") or "").strip().removeprefix(":") or str(localtime_path or _DEFAULT_LOCALTIME)
     if name.startswith("/"):
-        name = _iana_from_localtime_symlink(Path(name)) or ""
+        name = _iana_from_zone_file(Path(name)) or ""
     try:
         load_zone(name)
     except ValueError:
@@ -108,13 +108,11 @@ def resolve_primary_timezone(
     return display_zone_name(name)
 
 
-def _iana_from_localtime_symlink(localtime_path: Path) -> str | None:
-    """若 localtime 是指向 zoneinfo 树的符号链接，返回 IANA 名。"""
+def _iana_from_zone_file(zone_file: Path) -> str | None:
+    """时区文件（或指向它的链接）在 zoneinfo 树里时，返回 IANA 名。"""
 
     try:
-        if not localtime_path.is_symlink():
-            return None
-        target = localtime_path.resolve()
+        target = zone_file.resolve()
     except OSError:
         return None
 

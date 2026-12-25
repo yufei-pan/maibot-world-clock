@@ -85,6 +85,8 @@ def localtime(tmp_path: Path) -> Path:
 def test_resolve_primary_from_localtime_symlink(localtime: Path) -> None:
     assert resolve_primary_timezone(None, environ={}, localtime_path=localtime) == "America/Los_Angeles"
     assert resolve_primary_timezone(None, environ={"TZ": f":{localtime}"}) == "America/Los_Angeles"
+    # TZ 也可以直接写时区文件，它通常不是链接
+    assert resolve_primary_timezone(None, environ={"TZ": str(localtime.resolve())}) == "America/Los_Angeles"
 
 
 @pytest.mark.parametrize("tz", ["CST-8", ":CST-8", "<+08>-8", "PST8PDT,M3.2.0/2,M11.1.0/2"])

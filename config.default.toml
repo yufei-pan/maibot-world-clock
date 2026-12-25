@@ -10,6 +10,7 @@ config_version = "1.0.0"
 
 [clock]
 # 可选：覆盖进程时区作为「本地时间」。留空 = 自动解析（环境变量 TZ 或 /etc/localtime）
+# 聊天记录里的时间始终是进程时区；这里填了别的时区时，请把进程时区也加进下面的 world_timezones
 # primary_timezone = "America/Los_Angeles"
 
 # 世界时区列表（IANA）。与本地相同时会自动去掉；去重后为空则不渲染「世界时间」块

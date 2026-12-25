@@ -24,7 +24,7 @@ Host 原文：
 
 回复器：Host 在回复模板中间写了一行 `当前时间：…`，插件在原位把这一行换成同样的时间块。
 
-Host 的墙钟时间按进程时区解释，再换算到 `clock.primary_timezone` 与世界时区，两者不必相同。
+Host 的墙钟时间按进程时区解释，再换算到 `clock.primary_timezone` 与世界时区，两者不必相同。聊天记录里每条消息的时间是 Host 写的，始终按进程时区：`clock.primary_timezone` 填了别的时区时，请把进程时区也加进 `clock.world_timezones`，否则麦麦会把消息的早晚算错几个小时。
 
 ## 安装
 
