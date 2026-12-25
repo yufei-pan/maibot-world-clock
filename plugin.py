@@ -14,7 +14,7 @@ import shutil
 from collections.abc import Mapping, MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import UnionType
 from typing import Any, Union, get_args, get_origin
@@ -35,9 +35,9 @@ DEFAULT_MODE = "replace"
 DEFAULT_ON_NO_MATCH = "warn_and_append"
 
 PLANNER_TIME_RE = re.compile(r"^时间：(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$")
-REPLYER_TIME_PREFIX_RE = re.compile(
-    r"^当前时间：(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\n|$)"
-)
+REPLYER_TIME_LINE_RE = re.compile(r"^当前时间：(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$", re.MULTILINE)
+# Host 拼好回复请求就调用 Hook，中间只隔图片编码和其他插件的 Hook；比一分钟更早的行只能来自聊天内容
+REPLYER_TIME_LINE_MAX_AGE = timedelta(minutes=1)
 
 VALID_MODES = frozenset({"replace", "append"})
 VALID_ON_NO_MATCH = frozenset({"warn_and_append", "warn_only", "error"})
@@ -197,18 +197,38 @@ def parse_planner_time_message(text: str) -> datetime | None:
     return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
 
 
-def parse_replyer_time_prefix(text: str) -> tuple[datetime, str] | None:
-    """若文本以 Host replyer 当前时间开头，返回 (naive 墙钟, 其余文本)。"""
+def _find_replyer_time_line(
+    messages: Sequence[Any], now: datetime
+) -> tuple[MutableMapping[str, Any], str, re.Match[str]] | None:
+    """找到 Host 写进回复模板的「当前时间：」行，返回 (所在字典, 文本字段名, 匹配)。
 
-    raw = str(text)
-    match = REPLYER_TIME_PREFIX_RE.match(raw)
-    if match is None:
-        return None
-    wall = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
-    remainder = raw[match.end() :]
-    if remainder.startswith("\n"):
-        remainder = remainder[1:]
-    return wall, remainder
+    聊天记录与它在同一条 user 消息里，群友也可能发出一模一样格式的一行。Host 那行是刚刚写下的，
+    所以在最近一分钟内、不晚于现在的行里取最晚的一行。格式定长，直接比较字符串，不解析聊天里的数字。
+    """
+
+    texts: list[tuple[MutableMapping[str, Any], str]] = []
+    for message in messages:
+        if not isinstance(message, MutableMapping) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            texts.append((message, "content"))
+        elif isinstance(content, list):
+            texts.extend(
+                (part, "text")
+                for part in content
+                if isinstance(part, MutableMapping) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            )
+
+    wall = now.astimezone().replace(tzinfo=None)
+    oldest, newest = (f"{moment:%Y-%m-%d %H:%M:%S}" for moment in (wall - REPLYER_TIME_LINE_MAX_AGE, wall))
+    lines = [
+        (holder, field, match)
+        for holder, field in texts
+        for match in REPLYER_TIME_LINE_RE.finditer(holder[field])
+        if oldest <= match[1] <= newest
+    ]
+    return max(lines, key=lambda line: line[2][1], default=None)
 
 
 def _append_user_message(messages: list[Any], text: str) -> list[Any]:
@@ -412,77 +432,27 @@ def apply_replyer_messages(
     if on_no_match not in VALID_ON_NO_MATCH:
         raise ValueError(f"无效的 on_no_match：{on_no_match}")
 
-    out = [dict(item) if isinstance(item, MutableMapping) else item for item in messages]
-
-    def _rewrite_text(text: str) -> str | None:
-        parsed = parse_replyer_time_prefix(text)
-        if parsed is None:
-            return None
-        wall, remainder = parsed
-        instant = wall_to_instant(wall, primary)
-        block = format_clock_block(instant, primary, world)
-        if remainder:
-            return f"{block}\n\n{remainder}" if not remainder.startswith("\n") else f"{block}\n{remainder}"
-        return block
-
-    if mode == "append":
-        block = format_clock_block(_resolve_now(now, primary), primary, world)
-        for item in out:
-            if not isinstance(item, MutableMapping) or item.get("role") != "user":
-                continue
-            content = item.get("content")
-            if isinstance(content, str) and parse_replyer_time_prefix(content) is not None:
-                item["content"] = f"{content}\n\n{block}"
-                return out, None
-            if isinstance(content, list):
-                for part in content:
-                    if isinstance(part, MutableMapping) and part.get("type") == "text":
-                        part_text = part.get("text")
-                        if isinstance(part_text, str) and parse_replyer_time_prefix(part_text) is not None:
-                            part["text"] = f"{part_text}\n\n{block}"
-                            return out, None
-                        break
-        return _append_user_message(out, block), None
-
-    matched = 0
-    for item in out:
-        if not isinstance(item, MutableMapping) or item.get("role") != "user":
-            continue
-        content = item.get("content")
-        if isinstance(content, str):
-            rewritten = _rewrite_text(content)
-            if rewritten is None:
-                continue
-            item["content"] = rewritten
-            matched += 1
-            continue
-        if isinstance(content, list):
-            new_parts = list(content)
-            for part_index, part in enumerate(new_parts):
-                if not isinstance(part, MutableMapping) or part.get("type") != "text":
-                    continue
-                part_text = part.get("text")
-                if not isinstance(part_text, str):
-                    break
-                rewritten = _rewrite_text(part_text)
-                if rewritten is None:
-                    break
-                new_part = dict(part)
-                new_part["text"] = rewritten
-                new_parts[part_index] = new_part
-                item["content"] = new_parts
-                matched += 1
-                break
-
-    if matched > 0:
+    # Host 这一行写的就是此刻，直接用时钟，不解析它的数字
+    now = _resolve_now(now, primary)
+    block = format_clock_block(now, primary, world)
+    out = deepcopy(messages)
+    found = _find_replyer_time_line(out, now)
+    if found is not None:
+        holder, field, line = found
+        text = holder[field]
+        # append 模式保留 Host 原行，时间块紧跟其后
+        clock = block if mode == "replace" else f"{line[0]}\n{block}"
+        holder[field] = f"{text[:line.start()]}{clock}{text[line.end():]}"
         return out, None
 
-    warning = "世界时钟：replace 模式未匹配到 Host replyer 时间前缀（期望以「当前时间：YYYY-MM-DD HH:MM:SS」开头）"
+    if mode == "append":
+        return _append_user_message(out, block), None
+
+    warning = "世界时钟：replace 模式未匹配到 Host replyer 时间行（期望有一行「当前时间：YYYY-MM-DD HH:MM:SS」）"
     if on_no_match == "error":
         raise RuntimeError(warning)
     if on_no_match == "warn_only":
         return out, warning
-    block = format_clock_block(_resolve_now(now, primary), primary, world)
     return _append_user_message(out, block), warning
 
 
