@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -21,7 +23,6 @@ import plugin as world_clock_plugin  # noqa: E402
 
 apply_planner_messages = world_clock_plugin.apply_planner_messages
 format_clock_block = world_clock_plugin.format_clock_block
-wall_to_instant = world_clock_plugin.wall_to_instant
 
 
 def test_manifest() -> None:
@@ -84,7 +85,9 @@ def test_create_plugin_factory() -> None:
 
 
 def test_end_to_end_format() -> None:
-    instant = wall_to_instant(datetime(2026, 7, 28, 23, 24, 0), "America/Los_Angeles")
+    os.environ["TZ"] = "America/Los_Angeles"
+    time.tzset()
+    instant = datetime(2026, 7, 28, 23, 24, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
     text = format_clock_block(instant, "America/Los_Angeles", ["Asia/Shanghai", "UTC"])
     assert "本地时间：" in text and "世界时间：" in text
     messages = [{"role": "user", "content": "时间：2026-07-28 23:24:00"}]

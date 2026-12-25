@@ -14,7 +14,7 @@ import shutil
 from collections.abc import Mapping, MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import UnionType
 from typing import Any, Union, get_args, get_origin
@@ -85,34 +85,27 @@ def resolve_primary_timezone(
     *,
     environ: Mapping[str, str] | None = None,
     localtime_path: Path | None = None,
-) -> str:
-    """按配置覆盖 → TZ → /etc/localtime 顺序解析本地 IANA 时区名。"""
+) -> str | None:
+    """按配置覆盖 → TZ → /etc/localtime 顺序解析本地 IANA 时区名。
+
+    返回 None 表示直接用进程时区：它没有 IANA 名（TZ 是 CST-8 这样的 POSIX 串，或 /etc/localtime 不是符号链接）。
+    """
 
     if override is not None and str(override).strip():
         name = str(override).strip()
         load_zone(name)
-        return display_zone_name(name) if normalize_zone_key(name) == "Etc/UTC" else name
+        return display_zone_name(name)
 
     env = environ if environ is not None else os.environ
-    tz_env = str(env.get("TZ") or "").strip()
-    if tz_env:
-        # TZ 有时写成 :/etc/localtime，忽略该形式，继续走 symlink
-        if not tz_env.startswith(":"):
-            try:
-                load_zone(tz_env)
-                return "UTC" if normalize_zone_key(tz_env) == "Etc/UTC" else tz_env
-            except ValueError:
-                pass
-
-    path = localtime_path if localtime_path is not None else _DEFAULT_LOCALTIME
-    resolved = _iana_from_localtime_symlink(path)
-    if resolved is not None:
-        load_zone(resolved)
-        return resolved
-
-    raise ValueError(
-        "无法自动解析进程时区，请在配置中设置 clock.primary_timezone（IANA，例如 America/Los_Angeles）"
-    )
+    # TZ 可以带前缀冒号（:Asia/Tokyo），也可以是文件路径（:/etc/localtime）；没有设置时系统读 /etc/localtime
+    name = str(env.get("TZ") or "").strip().removeprefix(":") or str(localtime_path or _DEFAULT_LOCALTIME)
+    if name.startswith("/"):
+        name = _iana_from_localtime_symlink(Path(name)) or ""
+    try:
+        load_zone(name)
+    except ValueError:
+        return None
+    return display_zone_name(name)
 
 
 def _iana_from_localtime_symlink(localtime_path: Path) -> str | None:
@@ -134,10 +127,10 @@ def _iana_from_localtime_symlink(localtime_path: Path) -> str | None:
     return None
 
 
-def dedupe_world_timezones(primary: str, world: Sequence[str]) -> list[str]:
+def dedupe_world_timezones(primary: str | None, world: Sequence[str]) -> list[str]:
     """去掉与 primary 相同的世界时区，保留配置顺序；同 key 只保留首次出现。"""
 
-    primary_key = normalize_zone_key(primary)
+    primary_key = normalize_zone_key(primary) if primary else None
     seen: set[str] = set()
     result: list[str] = []
     for item in world:
@@ -154,26 +147,28 @@ def dedupe_world_timezones(primary: str, world: Sequence[str]) -> list[str]:
     return result
 
 
-def wall_to_instant(wall: datetime, primary: str) -> datetime:
-    """把无时区墙钟时间解释为 primary 时区下的瞬时。"""
+def wall_to_instant(wall: datetime) -> datetime:
+    """把 Host 写下的无时区墙钟时间还原为瞬时。
 
-    if wall.tzinfo is not None:
-        raise ValueError("墙钟时间必须是 naive datetime")
-    zone = load_zone(primary)
-    return wall.replace(tzinfo=zone)
+    Host 用 datetime.now() 写它，Runner 继承 Host 的 TZ，所以按本进程的时区解释，与显示成哪个时区无关。
+    """
 
-
-def format_line(instant: datetime, zone_name: str) -> str:
-    """单行：`- IANA (ABBR): YYYY-MM-DD HH:MM:SS`。"""
-
-    zone = load_zone(zone_name)
-    local = instant.astimezone(zone)
-    abbr = local.tzname() or display_zone_name(zone_name)
-    stamp = local.strftime("%Y-%m-%d %H:%M:%S")
-    return f"- {display_zone_name(zone_name)} ({abbr}): {stamp}"
+    return wall.astimezone()
 
 
-def format_clock_block(instant: datetime, primary: str, world: Sequence[str]) -> str:
+def format_line(instant: datetime, zone_name: str | None) -> str:
+    """单行：`- IANA (ABBR): YYYY-MM-DD HH:MM:SS`；zone_name 为 None 时是进程时区，以 UTC±HH:MM 代替 IANA 名。"""
+
+    if zone_name is None:
+        local = instant.astimezone()
+        label = str(timezone(local.utcoffset() or timedelta()))
+    else:
+        local = instant.astimezone(load_zone(zone_name))
+        label = display_zone_name(zone_name)
+    return f"- {label} ({local.tzname()}): {local:%Y-%m-%d %H:%M:%S}"
+
+
+def format_clock_block(instant: datetime, primary: str | None, world: Sequence[str]) -> str:
     """渲染本地时间 +（可选）世界时间块。"""
 
     if instant.tzinfo is None:
@@ -302,7 +297,7 @@ def _merge_legacy_messages_into_context_items(
 def apply_planner_items(
     items: list[Any],
     *,
-    primary: str,
+    primary: str | None,
     world: Sequence[str],
     mode: str,
     on_no_match: str,
@@ -324,7 +319,7 @@ def apply_planner_items(
 def apply_replyer_items(
     items: list[Any],
     *,
-    primary: str,
+    primary: str | None,
     world: Sequence[str],
     mode: str,
     on_no_match: str,
@@ -343,18 +338,10 @@ def apply_replyer_items(
     return _merge_legacy_messages_into_context_items(items, messages), warning
 
 
-def _resolve_now(now: datetime | None, primary: str) -> datetime:
-    if now is not None:
-        if now.tzinfo is None:
-            return wall_to_instant(now, primary)
-        return now
-    return datetime.now(tz=load_zone(primary))
-
-
 def apply_planner_messages(
     messages: list[Any],
     *,
-    primary: str,
+    primary: str | None,
     world: Sequence[str],
     mode: str,
     on_no_match: str,
@@ -367,9 +354,9 @@ def apply_planner_messages(
     if on_no_match not in VALID_ON_NO_MATCH:
         raise ValueError(f"无效的 on_no_match：{on_no_match}")
 
+    now = now or datetime.now(timezone.utc)
     if mode == "append":
-        block = format_clock_block(_resolve_now(now, primary), primary, world)
-        return _append_user_message(messages, block), None
+        return _append_user_message(messages, format_clock_block(now, primary, world)), None
 
     out = [dict(item) if isinstance(item, MutableMapping) else item for item in messages]
     matched = 0
@@ -381,7 +368,7 @@ def apply_planner_messages(
             wall = parse_planner_time_message(content)
             if wall is None:
                 continue
-            instant = wall_to_instant(wall, primary)
+            instant = wall_to_instant(wall)
             item["content"] = format_clock_block(instant, primary, world)
             matched += 1
             continue
@@ -396,7 +383,7 @@ def apply_planner_messages(
                 wall = parse_planner_time_message(part_text)
                 if wall is None:
                     break
-                instant = wall_to_instant(wall, primary)
+                instant = wall_to_instant(wall)
                 new_part = dict(part)
                 new_part["text"] = format_clock_block(instant, primary, world)
                 new_parts[part_index] = new_part
@@ -412,14 +399,13 @@ def apply_planner_messages(
         raise RuntimeError(warning)
     if on_no_match == "warn_only":
         return out, warning
-    block = format_clock_block(_resolve_now(now, primary), primary, world)
-    return _append_user_message(out, block), warning
+    return _append_user_message(out, format_clock_block(now, primary, world)), warning
 
 
 def apply_replyer_messages(
     messages: list[Any],
     *,
-    primary: str,
+    primary: str | None,
     world: Sequence[str],
     mode: str,
     on_no_match: str,
@@ -433,7 +419,7 @@ def apply_replyer_messages(
         raise ValueError(f"无效的 on_no_match：{on_no_match}")
 
     # Host 这一行写的就是此刻，直接用时钟，不解析它的数字
-    now = _resolve_now(now, primary)
+    now = now or datetime.now(timezone.utc)
     block = format_clock_block(now, primary, world)
     out = deepcopy(messages)
     found = _find_replyer_time_line(out, now)
@@ -526,7 +512,7 @@ class ClockSettings:
     """运行期时钟参数快照。"""
 
     enabled: bool
-    primary_timezone: str
+    primary_timezone: str | None  # None：进程时区，没有 IANA 名
     world_timezones: tuple[str, ...]
     mode: str
     on_no_match: str
@@ -643,7 +629,6 @@ def build_clock_settings(config: WorldClockConfig) -> ClockSettings:
 
     primary_override = config.clock.primary_timezone
     primary = resolve_primary_timezone(primary_override)
-    load_zone(primary)
     world = tuple(str(item).strip() for item in config.clock.world_timezones if str(item).strip())
     for name in world:
         load_zone(name)
@@ -695,7 +680,7 @@ class WorldClockPlugin(MaiBotPlugin):
         self.ctx.logger.info(
             "世界时钟已加载：enabled=%s, primary=%s, world=%s, mode=%s, on_no_match=%s",
             settings.enabled,
-            settings.primary_timezone,
+            settings.primary_timezone or "进程时区",
             list(settings.world_timezones),
             settings.mode,
             settings.on_no_match,

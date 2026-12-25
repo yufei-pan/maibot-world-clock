@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -329,3 +330,52 @@ def test_replyer_leaves_chat_lines_alone_when_the_template_has_no_time() -> None
     assert warning is not None
     assert out[:2] == items
     assert out[2]["parts"][0]["text"] == BLOCK
+
+
+# --------------------------------------------------------------------------- #
+# Host 的墙钟数字属于进程时区，与显示的时区无关
+# --------------------------------------------------------------------------- #
+
+
+def _apply_planner(text: str, *, primary: str | None, now: datetime = NOW) -> str:
+    out, warning = apply_planner_messages(
+        [{"role": "user", "content": text}],
+        primary=primary,
+        world=WORLD,
+        mode="replace",
+        on_no_match="warn_only",
+        now=now,
+    )
+    assert warning is None
+    return out[0]["content"]
+
+
+def test_planner_reads_host_digits_in_the_process_zone(process_tz: Callable[[str], None]) -> None:
+    process_tz("Asia/Shanghai")
+    assert _apply_planner("时间：2026-07-29 14:24:01", primary=PRIMARY) == BLOCK
+
+
+def test_replyer_reads_host_digits_in_the_process_zone(process_tz: Callable[[str], None]) -> None:
+    process_tz("Asia/Shanghai")
+    template = REPLY_TEMPLATES["time_after_the_chat"]
+    out, warning = _apply_replyer(_reply_items(_fill(template, "当前时间：2026-07-29 14:24:00")))
+    assert warning is None
+    assert out == _reply_items(_fill(template, BLOCK))
+
+
+@pytest.mark.parametrize("tz", ["CST-8", ":CST-8"])
+def test_posix_tz_shows_the_process_zone_by_its_offset(tz: str, process_tz: Callable[[str], None]) -> None:
+    process_tz(tz)
+    primary = world_clock.resolve_primary_timezone(None)
+    assert _apply_planner("时间：2026-07-29 14:24:01", primary=primary) == (
+        "本地时间：\n- UTC+08:00 (CST): 2026-07-29 14:24:01\n"
+        "世界时间：\n- Asia/Shanghai (CST): 2026-07-29 14:24:01\n- UTC (UTC): 2026-07-29 06:24:01"
+    )
+
+
+def test_tz_with_a_colon_is_the_same_zone(process_tz: Callable[[str], None]) -> None:
+    process_tz(":Asia/Tokyo")
+    primary = world_clock.resolve_primary_timezone(None)
+    assert _apply_planner("时间：2026-07-29 15:24:01", primary=primary).startswith(
+        "本地时间：\n- Asia/Tokyo (JST): 2026-07-29 15:24:01\n世界时间：\n- Asia/Shanghai (CST): 2026-07-29 14:24:01"
+    )
