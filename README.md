@@ -20,7 +20,11 @@ Host 原文：
 - UTC (UTC): 2026-07-29 06:24:00
 ```
 
-改写时会**读取原消息里的墙钟时间**（含跨日边界的历史时间戳），不会用“现在”覆盖历史时间。
+规划器：改写时会**读取原消息里的墙钟时间**（含跨日边界的历史时间戳），不会用“现在”覆盖历史时间。
+
+回复器：Host 在回复模板中间写了一行 `当前时间：…`，插件在原位把这一行换成同样的时间块。
+
+Host 的墙钟时间按进程时区解释，再换算到 `clock.primary_timezone` 与世界时区，两者不必相同。
 
 ## 安装
 
@@ -39,9 +43,9 @@ ln -s ../../maibot-world-clock MaiBot/plugins/maibot-world-clock
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `plugin.enabled` | `true` | 总开关 |
-| `clock.primary_timezone` | （空） | 本地时区覆盖；空则用 `TZ` 或 `/etc/localtime` |
+| `clock.primary_timezone` | （空） | 本地时区覆盖；空则用进程时区（`TZ` 或 `/etc/localtime`）。进程时区没有 IANA 名时（如 `TZ=CST-8`）显示为 `UTC+08:00 (CST)` |
 | `clock.world_timezones` | `Asia/Shanghai`, `UTC` | 世界时区列表；与本地相同的项会去掉 |
-| `clock.mode` | `replace` | `replace` 改写 Host 字符串；`append` 只追加 |
+| `clock.mode` | `replace` | `replace` 改写 Host 字符串；`append` 保留 Host 原文，只追加时间块 |
 | `clock.on_no_match` | `warn_and_append` | `replace` 未匹配时：警告并追加 / 仅警告 / 抛错 |
 
 无效 IANA 名会在配置校验阶段直接失败，不会静默跳过。
@@ -51,7 +55,7 @@ ln -s ../../maibot-world-clock MaiBot/plugins/maibot-world-clock
 ## Hook
 
 - `maisaka.planner.before_request` — 匹配整段 `时间：YYYY-MM-DD HH:MM:SS`
-- `maisaka.replyer.before_model_request` — 匹配开头 `当前时间：YYYY-MM-DD HH:MM:SS`
+- `maisaka.replyer.before_model_request` — 匹配独占一行的 `当前时间：YYYY-MM-DD HH:MM:SS`；聊天内容里也可能有这样的行，只认最近一分钟内最晚的一行（Host 刚写下的那行）
 
 ## 测试
 
