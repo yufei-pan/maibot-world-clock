@@ -147,13 +147,14 @@ def dedupe_world_timezones(primary: str | None, world: Sequence[str]) -> list[st
     return result
 
 
-def wall_to_instant(wall: datetime) -> datetime:
+def wall_to_instant(wall: datetime, now: datetime) -> datetime:
     """把 Host 写下的无时区墙钟时间还原为瞬时。
 
     Host 用 datetime.now() 写它，Runner 继承 Host 的 TZ，所以按本进程的时区解释，与显示成哪个时区无关。
+    夏令时结束那天有一小时的墙钟出现两次：取离现在最近的一次，当前时间因此总是对的。
     """
 
-    return wall.astimezone()
+    return min((wall.replace(fold=fold).astimezone() for fold in (0, 1)), key=lambda instant: abs(instant - now))
 
 
 def format_line(instant: datetime, zone_name: str | None) -> str:
@@ -368,7 +369,7 @@ def apply_planner_messages(
             wall = parse_planner_time_message(content)
             if wall is None:
                 continue
-            instant = wall_to_instant(wall)
+            instant = wall_to_instant(wall, now)
             item["content"] = format_clock_block(instant, primary, world)
             matched += 1
             continue
@@ -383,7 +384,7 @@ def apply_planner_messages(
                 wall = parse_planner_time_message(part_text)
                 if wall is None:
                     break
-                instant = wall_to_instant(wall)
+                instant = wall_to_instant(wall, now)
                 new_part = dict(part)
                 new_part["text"] = format_clock_block(instant, primary, world)
                 new_parts[part_index] = new_part

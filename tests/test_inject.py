@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
@@ -379,3 +379,20 @@ def test_tz_with_a_colon_is_the_same_zone(process_tz: Callable[[str], None]) -> 
     assert _apply_planner("时间：2026-07-29 15:24:01", primary=primary).startswith(
         "本地时间：\n- Asia/Tokyo (JST): 2026-07-29 15:24:01\n世界时间：\n- Asia/Shanghai (CST): 2026-07-29 14:24:01"
     )
+
+
+@pytest.mark.parametrize(
+    ("utc_hour", "abbreviation"),
+    [(8, "PDT"), (9, "PST")],  # 2026-11-01 拨回：01:30 先后出现两次
+)
+def test_the_hour_that_comes_twice_shows_the_real_instant(utc_hour: int, abbreviation: str) -> None:
+    now = datetime(2026, 11, 1, utc_hour, 30, 5, tzinfo=timezone.utc)
+    assert _apply_planner("时间：2026-11-01 01:30:04", primary=PRIMARY, now=now) == (
+        f"本地时间：\n- America/Los_Angeles ({abbreviation}): 2026-11-01 01:30:04\n"
+        f"世界时间：\n- Asia/Shanghai (CST): 2026-11-01 {utc_hour + 8}:30:04\n- UTC (UTC): 2026-11-01 0{utc_hour}:30:04"
+    )
+
+    template = REPLY_TEMPLATES["time_after_the_chat"]
+    out, warning = _apply_replyer(_reply_items(_fill(template, "当前时间：2026-11-01 01:30:04")), now=now)
+    assert warning is None
+    assert out == _reply_items(_fill(template, world_clock.format_clock_block(now, PRIMARY, WORLD)))
